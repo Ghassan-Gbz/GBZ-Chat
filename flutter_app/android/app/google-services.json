@@ -1,0 +1,30 @@
+{
+  "project_info": {
+    "project_number": "657773308851",
+    "firebase_url": "https://ghassan-messenger-default-rtdb.asia-southeast1.firebasedatabase.app",
+    "project_id": "ghassan-messenger",
+    "storage_bucket": "ghassan-messenger.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:657773308851:android:2b5c03523f3661fac5b9c6",
+        "android_client_info": {
+          "package_name": "com.gbz.messenger"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBbjIPmQfAChalydpezlfzUl-DfWMA4j7o"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

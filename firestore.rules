@@ -1,0 +1,267 @@
+rules_version = '2';
+
+// GBZ Chat — Firestore Security Rules (v1)
+// Project: ghassan-messenger   |   Developed by Ghassan Bin Zia
+//
+// IMPORTANT: Review your CURRENT rules in the Firebase console first
+// (Firestore Database -> Rules) and back them up before publishing these.
+// See docs/DATABASE.md for the migration notes.
+//
+// Design principles
+//  * Admin = existence of /admins/{uid}. That document can only be created from
+//    the Firebase console / Admin SDK (clients can never write it).
+//  * Admins can manage users/reports/config but have NO read access to
+//    conversations or messages.
+//  * Emails are never stored in Firestore, so they can never be read by others.
+//  * Suspended / banned users (users/{uid}.status != 'active') cannot write.
+//  * Writes that create content require a verified e-mail address.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ───────────────────────── helpers ─────────────────────────
+    function signedIn() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+    function verified() { return signedIn() && request.auth.token.email_verified == true; }
+
+    function isAdmin() { return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)); }
+    function userDoc(id) { return get(/databases/$(database)/documents/users/$(id)).data; }
+    function isActive() { return userDoc(request.auth.uid).status == 'active'; }
+
+    // true when the write only touches the listed top-level fields
+    function changed(keys) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
+    }
+
+    function convData(cid) { return get(/databases/$(database)/documents/conversations/$(cid)).data; }
+    function isMemberOf(cid) { return me() in convData(cid).members; }
+    function otherOf(members) { return members[0] == me() ? members[1] : members[0]; }
+
+    function validProfile(d) {
+      return d.username is string
+        && d.username.matches('^[A-Za-z][A-Za-z0-9_]{2,29}$')
+        && d.usernameLower == d.username.lower()
+        && d.displayName is string && d.displayName.size() >= 1 && d.displayName.size() <= 50
+        && d.bio is string && d.bio.size() <= 200;
+    }
+
+    // ───────────────────────── users ─────────────────────────
+    match /users/{userId} {
+      allow read: if signedIn() && (me() == userId || verified());
+
+      allow create: if signedIn() && me() == userId
+        && validProfile(request.resource.data)
+        && request.resource.data.status == 'active'
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.usernameChangedAt == timestamp.value(0)
+        && getAfter(/databases/$(database)/documents/usernames/$(request.resource.data.usernameLower)).data.uid == me();
+
+      // Owner edits: cannot touch status, createdAt; username change has a 30 day cooldown
+      allow update: if signedIn() && me() == userId
+        && validProfile(request.resource.data)
+        && request.resource.data.status == resource.data.status
+        && request.resource.data.get('statusReason', '') == resource.data.get('statusReason', '')
+        && request.resource.data.createdAt == resource.data.createdAt
+        && (
+          (request.resource.data.usernameLower == resource.data.usernameLower
+            && request.resource.data.usernameChangedAt == resource.data.usernameChangedAt)
+          ||
+          (request.time > resource.data.usernameChangedAt + duration.value(30, 'd')
+            && request.resource.data.usernameChangedAt == request.time
+            && getAfter(/databases/$(database)/documents/usernames/$(request.resource.data.usernameLower)).data.uid == me())
+        );
+
+      // Admin moderation: only the moderation fields
+      allow update: if isAdmin() && changed(['status', 'statusReason'])
+        && request.resource.data.status in ['active', 'suspended', 'banned'];
+
+      allow delete: if signedIn() && me() == userId;
+
+      // Private per-user data: settings, FCM tokens, private bio …
+      match /private/{docId} {
+        allow read, write: if signedIn() && me() == userId;
+      }
+    }
+
+    // ───────────────────────── usernames (uniqueness index) ─────────────────────────
+    match /usernames/{name} {
+      allow get: if signedIn();
+      allow list: if false;
+      allow create: if signedIn()
+        && name.matches('^[a-z][a-z0-9_]{2,29}$')
+        && request.resource.data.keys().hasOnly(['uid', 'createdAt'])
+        && request.resource.data.uid == me()
+        && getAfter(/databases/$(database)/documents/users/$(me())).data.usernameLower == name;
+      allow update: if false;           // a taken name can never be overwritten
+      allow delete: if signedIn() && resource.data.uid == me();
+    }
+
+    // ───────────────────────── blocking ─────────────────────────
+    // doc id = {blockerUid}_{blockedUid}
+    match /blocked_users/{pair} {
+      allow read: if signedIn() && resource.data.blocker == me();
+      allow create: if verified()
+        && request.resource.data.blocker == me()
+        && pair == me() + '_' + request.resource.data.blocked;
+      allow delete: if signedIn() && resource.data.blocker == me();
+    }
+
+    // ───────────────────────── conversations (direct + group) ─────────────────────────
+    match /conversations/{cid} {
+      allow get: if signedIn() && (
+        resource == null
+        || me() in resource.data.members
+        || (resource.data.type == 'group' && resource.data.isPublic == true));
+
+      allow list: if verified() && (
+        me() in resource.data.members
+        || (resource.data.type == 'group' && resource.data.isPublic == true));
+
+      allow create: if verified() && isActive()
+        && me() in request.resource.data.members
+        && request.resource.data.members.size() <= 100
+        && (
+          // direct chat: id = sortedUidA_sortedUidB, cannot be created if blocked
+          (request.resource.data.type == 'direct'
+            && request.resource.data.members.size() == 2
+            && cid == request.resource.data.members[0] + '_' + request.resource.data.members[1]
+            && !exists(/databases/$(database)/documents/blocked_users/$(otherOf(request.resource.data.members) + '_' + me())))
+          ||
+          // group chat: creator becomes the first admin
+          (request.resource.data.type == 'group'
+            && request.resource.data.createdBy == me()
+            && request.resource.data.admins == [me()]
+            && request.resource.data.name is string
+            && request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 60)
+        );
+
+      allow update: if verified() && isActive() && me() in resource.data.members && (
+        // anything a normal member may touch (own flags, preview, counters)
+        changed(['lastMessage', 'lastMessageAt', 'unread', 'typing', 'pinnedBy', 'mutedBy',
+                 'archivedBy', 'deliveredAt', 'readAt'])
+        ||
+        // group admins manage the group
+        (resource.data.type == 'group' && me() in resource.data.admins
+          && changed(['name', 'description', 'members', 'admins', 'announcement', 'permissions', 'isPublic'])
+          && request.resource.data.members.size() <= 100
+          && request.resource.data.admins.size() >= 1)
+        ||
+        // a normal member may leave a group (remove only themself)
+        (resource.data.type == 'group' && changed(['members'])
+          && !(me() in request.resource.data.members)
+          && request.resource.data.members.size() == resource.data.members.size() - 1)
+      );
+
+      allow delete: if false;
+
+      match /messages/{mid} {
+        allow read: if verified() && isMemberOf(cid);
+
+        allow create: if verified() && isActive() && isMemberOf(cid)
+          && request.resource.data.senderId == me()
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.text is string
+          && request.resource.data.text.size() >= 1 && request.resource.data.text.size() <= 4000
+          && !(convData(cid).type == 'direct'
+               && exists(/databases/$(database)/documents/blocked_users/$(otherOf(convData(cid).members) + '_' + me())))
+          && (convData(cid).type == 'direct'
+              || convData(cid).permissions.onlyAdminsSend == false
+              || me() in convData(cid).admins);
+
+        allow update: if verified() && isMemberOf(cid) && (
+          changed(['reactions'])
+          || changed(['deletedFor'])
+          || (resource.data.senderId == me() && (
+                // edit within 15 minutes
+                (changed(['text', 'editedAt'])
+                  && request.resource.data.editedAt == request.time
+                  && request.time < resource.data.createdAt + duration.value(15, 'm'))
+                // delete for everyone
+                || changed(['deletedForAll', 'text'])
+             ))
+        );
+
+        allow delete: if false;   // soft delete only
+      }
+
+      // Join requests for public groups
+      match /joinRequests/{userId} {
+        allow read: if signedIn() && (userId == me() || me() in convData(cid).admins);
+        allow create: if verified() && isActive() && userId == me()
+          && convData(cid).type == 'group' && convData(cid).isPublic == true
+          && !(me() in convData(cid).members);
+        allow delete: if signedIn() && (userId == me() || me() in convData(cid).admins);
+      }
+    }
+
+    // ───────────────────────── statuses (24h text stories) ─────────────────────────
+    match /statuses/{sid} {
+      allow read: if verified() && me() in resource.data.visibleTo;
+
+      allow create: if verified() && isActive()
+        && request.resource.data.authorId == me()
+        && me() in request.resource.data.visibleTo
+        && request.resource.data.visibleTo.size() <= 500
+        && request.resource.data.text is string
+        && request.resource.data.text.size() >= 1 && request.resource.data.text.size() <= 700
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.expiresAt > request.time + duration.value(23, 'h')
+        && request.resource.data.expiresAt < request.time + duration.value(25, 'h')
+        && request.resource.data.viewedBy == [];
+
+      // viewers can only append themselves to viewedBy
+      allow update: if verified() && me() in resource.data.visibleTo
+        && changed(['viewedBy'])
+        && me() in request.resource.data.viewedBy
+        && request.resource.data.viewedBy.size() <= resource.data.viewedBy.size() + 1;
+
+      allow delete: if signedIn() && resource.data.authorId == me();
+    }
+
+    // ───────────────────────── reports ─────────────────────────
+    match /reports/{rid} {
+      allow create: if verified() && isActive()
+        && request.resource.data.reporterId == me()
+        && request.resource.data.targetId is string
+        && request.resource.data.targetId != me()
+        && request.resource.data.reason is string && request.resource.data.reason.size() <= 500
+        && request.resource.data.status == 'open'
+        && request.resource.data.createdAt == request.time;
+      allow read: if isAdmin() || (signedIn() && resource.data.reporterId == me());
+      allow update: if isAdmin() && changed(['status', 'resolution', 'reviewedBy']);
+      allow delete: if false;
+    }
+
+    // ───────────────────────── notifications queue (optional push relay) ─────────────────────────
+    // Clients may enqueue a "wake up" request; ONLY the trusted relay (Admin SDK) reads it.
+    match /notifications/{nid} {
+      allow create: if verified() && isActive()
+        && request.resource.data.senderId == me()
+        && request.resource.data.createdAt == request.time;
+      allow read, update, delete: if false;
+    }
+
+    // ───────────────────────── administration ─────────────────────────
+    // Created ONLY from the Firebase console / Admin SDK. Clients can never write.
+    match /admins/{adminId} {
+      allow get: if signedIn() && me() == adminId;
+      allow list, write: if false;
+    }
+
+    match /app_config/{docId} {
+      allow read: if true;                 // app name + feature flags are public
+      allow write: if isAdmin();
+    }
+
+    match /admin_audit_logs/{lid} {
+      allow read: if isAdmin();
+      allow create: if isAdmin()
+        && request.resource.data.adminId == me()
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if false;      // append-only
+    }
+
+    // default: deny everything else
+    match /{document=**} { allow read, write: if false; }
+  }
+}
