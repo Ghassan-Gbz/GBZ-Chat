@@ -4,3 +4,8 @@ dist
 flutter_app/build
 flutter_app/.dart_tool
 flutter_app/android/.gradle
+
+# Android build artifacts & signing material (keystore arrives via CI secrets)
+flutter_app/dist
+flutter_app/android/app/*.jks
+flutter_app/android/key.properties

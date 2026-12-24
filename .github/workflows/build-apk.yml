@@ -1,17 +1,44 @@
 name: Build GBZ Chat APK
 
+# Produces an installable, version-stamped release APK of the FULL app:
+# chat, groups, statuses, safety features, admin console and push token handling.
+#
+# Signing: by default the release APK is signed with Flutter's debug key, which is
+# fine for sideloading. To publish, add these repository secrets and the workflow
+# will re-sign the APK with your own keystore:
+#   ANDROID_KEYSTORE_BASE64      base64 of your .jks file
+#   ANDROID_KEYSTORE_PASSWORD    store password
+#   ANDROID_KEY_ALIAS            key alias
+#   ANDROID_KEY_PASSWORD         key password
+
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Version name override (blank = version from pubspec.yaml)"
+        required: false
+        default: ""
   push:
     branches: [main, master]
-    paths: ["flutter_app/**", ".github/workflows/build-apk.yml"]
+    paths:
+      - "flutter_app/**"
+      - ".github/workflows/build-apk.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   apk:
+    name: Release APK
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: flutter_app
+
     steps:
       - uses: actions/checkout@v4
 
@@ -25,22 +52,141 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Generate + patch Android project
-        run: bash tools/prepare_android.sh
+      - name: Show toolchain versions
+        run: |
+          flutter --version
+          java -version
+
+      - name: Generate the Android project
+        run: |
+          set -o pipefail
+          bash tools/prepare_android.sh > /tmp/prepare.log 2>&1 \
+            || bash tools/ci-report.sh /tmp/prepare.log "prepare_android.sh" 12
+          cat /tmp/prepare.log
 
       - name: Install packages
         run: flutter pub get
 
-      - name: Static analysis (non-blocking on first run)
-        run: flutter analyze
-        continue-on-error: true
+      - name: Static analysis
+        run: |
+          # Info-level lint suggestions on a very new Flutter SDK must not block an
+          # APK; only genuine compile errors do.
+          flutter analyze --no-fatal-infos --no-fatal-warnings > /tmp/analyze.log 2>&1 || true
+          grep -cE '^[[:space:]]*error[[:space:]]*•' /tmp/analyze.log > /tmp/errors.count || true
+          echo "analyzer errors: $(cat /tmp/errors.count)"
+          if [ "$(cat /tmp/errors.count)" != "0" ]; then
+            bash tools/ci-report.sh /tmp/analyze.log "flutter analyze found compile errors" 10
+          fi
+          tail -n 3 /tmp/analyze.log
+
+      - name: Unit tests
+        run: |
+          set -o pipefail
+          flutter test > /tmp/test.log 2>&1 \
+            || bash tools/ci-report.sh /tmp/test.log "flutter test"
+          tail -n 5 /tmp/test.log
+
+      - name: Read version from pubspec
+        id: meta
+        run: |
+          set -euo pipefail
+          VERSION="$(awk '/^version:/{print $2}' pubspec.yaml)"
+          NAME="${VERSION%%+*}"
+          CODE="${VERSION##*+}"
+          if [ -n "${{ inputs.version }}" ]; then
+            NAME="${{ inputs.version }}"
+          fi
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "Building GBZ Chat $NAME (build $CODE)"
 
       - name: Build release APK
-        run: flutter build apk --release
+        run: |
+          set -o pipefail
+          flutter build apk --release \
+            --build-name="${{ steps.meta.outputs.name }}" \
+            --build-number="${{ steps.meta.outputs.code }}" > /tmp/build.log 2>&1 \
+            || bash tools/ci-report.sh /tmp/build.log "flutter build apk" 10
+          tail -n 5 /tmp/build.log
 
-      - name: Upload APK artifact
+      - name: Collect, optionally re-sign, and checksum the APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          SRC="build/app/outputs/flutter-apk/app-release.apk"
+          OUT="dist/gbz-chat-${{ steps.meta.outputs.name }}.apk"
+          test -f "$SRC" || { echo "::error::Flutter did not produce $SRC"; exit 1; }
+
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            echo "Signing with the release keystore from repository secrets."
+            SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+            BUILD_TOOLS="$(ls -d "$SDK"/build-tools/* 2>/dev/null | sort -V | tail -n1 || true)"
+            if [ -z "$BUILD_TOOLS" ] || [ ! -x "$BUILD_TOOLS/apksigner" ]; then
+              echo "::error::apksigner not found - cannot honour signing secrets."
+              exit 1
+            fi
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            "$BUILD_TOOLS/zipalign" -f -p 4 "$SRC" "$RUNNER_TEMP/aligned.apk"
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks "$RUNNER_TEMP/release.jks" \
+              --ks-key-alias "${KEY_ALIAS}" \
+              --ks-pass "pass:${KEYSTORE_PASSWORD}" \
+              --key-pass "pass:${KEY_PASSWORD}" \
+              --out "$OUT" \
+              "$RUNNER_TEMP/aligned.apk"
+            rm -f "$RUNNER_TEMP/release.jks" "$RUNNER_TEMP/aligned.apk"
+          else
+            echo "No keystore secrets configured - shipping the debug-signed release APK (fine for sideloading)."
+            cp "$SRC" "$OUT"
+          fi
+
+          (cd dist && sha256sum ./*.apk > SHA256SUMS.txt)
+          ls -lh dist
+
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: gbz-chat-apk
-          path: flutter_app/build/app/outputs/flutter-apk/app-release.apk
+          path: |
+            flutter_app/dist/*.apk
+            flutter_app/dist/SHA256SUMS.txt
           if-no-files-found: error
+
+      - name: Publish failure log
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          for f in /tmp/prepare.log /tmp/analyze.log /tmp/test.log /tmp/build.log; do
+            [ -f "$f" ] || continue
+            echo "===== $f ====="
+            tail -c 12000 "$f"
+            echo
+          done > /tmp/ci-report.txt
+          head -c 60000 /tmp/ci-report.txt > /tmp/ci-report.md
+          gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/comments" \
+            -F body=@/tmp/ci-report.md >/dev/null 2>&1 \
+            || echo "::warning::could not publish the log as a commit comment"
+
+      - name: Job summary
+        run: |
+          {
+            echo "### GBZ Chat APK built"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Version | ${{ steps.meta.outputs.name }} (build ${{ steps.meta.outputs.code }}) |"
+            echo "| APK | \`gbz-chat-${{ steps.meta.outputs.name }}.apk\` |"
+            echo "| Size | $(du -h dist/*.apk | cut -f1) |"
+            echo "| Signed | ${KEYSTORE_PRESENT} |"
+            echo ""
+            echo "Download it from the **Artifacts** section of this run."
+          } >> "$GITHUB_STEP_SUMMARY"
+        env:
+          KEYSTORE_PRESENT: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && 'release keystore' || 'debug key (sideload only)' }}

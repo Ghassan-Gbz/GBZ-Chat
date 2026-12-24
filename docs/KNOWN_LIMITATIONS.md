@@ -4,8 +4,8 @@
 1. **No end-to-end encryption.** See `NOTIFICATIONS_AND_E2EE.md`.
 2. **No background push delivery** — token registration only; needs an external relay holding service-account credentials.
 3. **No images, video, audio, files, voice notes, photo statuses** — Firebase Storage requires Blaze. Free alternatives (Cloudflare R2 free tier, Supabase Storage free tier, self-hosted) need an upload-authorisation backend; not included. Don't put media in Firestore (1 MiB doc limit, quota burn).
-4. **Flutter client is a subset** (auth, profile creation, 1-to-1 chat, receipts, privacy toggles, FCM). Groups, statuses, blocking, reporting, admin are web-only for now (rules support all of them for Flutter later).
-5. **Flutter code has never been compiled; the Firestore rules have never been executed** (no Flutter SDK / emulator in the authoring environment). Expect small fixes.
+4. **Flutter is at parity with the web client but is tested by CI, not on a device.** `flutter analyze`, `flutter test` and `flutter build apk --release` run on every build and the APK is produced, but nobody has yet clicked through the app on a phone against the live Firebase project. Expect UI polish issues, not missing features.
+5. **The Firestore rules have never been executed** against the emulator (`docs/TESTING.md` has the test plan). Every write the app performs was written against the rules by hand, so a mismatch would show up as "permission denied", not as silent corruption.
 6. Communities (beyond groups) are not implemented; the “Groups” tab covers groups only.
 7. No admin “change app name in the native launcher”: the app name is a remote config value shown in the UI/title, the Android label is compiled in.
 
@@ -22,4 +22,5 @@
 - **Presence heartbeats** are quota-sensitive; very active communities will outgrow Spark quotas (20k writes/day).
 - `email_verified` is checked from the ID token; after verifying, the token refreshes within seconds (the app forces a refresh).
 - Web client uses the Android app id with the Web SDK; Auth/Firestore work, but register a Web app for analytics/messaging features.
-- Release APK is debug-signed by default.
+- Release APK is debug-signed unless you add the four `ANDROID_KEYSTORE_*` repository secrets (see README).
+- The Android launcher label is compiled in; the admin "app name" setting only changes in-app text.
