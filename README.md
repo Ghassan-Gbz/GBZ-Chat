@@ -39,6 +39,18 @@ Host `dist/index.html` anywhere (Firebase Hosting is also free on Spark).
 
 **Secret admin area:** Settings → tap the version line 7 times → Owner console. Non-admins see “Page not found”. Real authorisation is enforced by Firestore rules (`/admins/{uid}`), not by the hidden gesture.
 
+### Becoming the owner (one-time bootstrap from the Firebase console)
+
+Nobody is an administrator until a document exists at `admins/{your-uid}`. Clients can never create it — that is exactly what makes the console safe — so the first owner is created by hand:
+
+1. Sign in to the app once, then Settings → tap the version line **7 times**.
+2. You will see “Page not found” → tap **Owner setup**. It shows your user id with a copy button.
+3. In the Firebase console → **Firestore Database → Start collection** `admins` → **Document ID** = the id you copied.
+4. Give the document any field, e.g. `role` (string) = `owner`.
+5. Back in the app tap **Re-check access** (or reopen the console) → all five tabs appear: Overview, Users, Reports, App settings, Audit log.
+
+Publish `firestore.rules` first, otherwise the console stays locked even with the document in place. To revoke someone's access, delete their `admins/{uid}` document.
+
 ## 3. Build the Android APK
 
 ### Option A – GitHub Actions (no local setup, recommended)

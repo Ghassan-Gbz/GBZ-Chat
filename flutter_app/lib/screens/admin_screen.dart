@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../core/format.dart';
 import '../core/toast.dart';
@@ -34,20 +35,20 @@ class _AdminScreenState extends State<AdminScreen> {
     });
   }
 
+  /// Re-runs the /admins/{uid} check, so the owner can grant themselves access
+  /// in the console and come back without restarting the app.
+  void _recheck() {
+    setState(() => _allowed = null);
+    AdminService.isAdmin(_uid).then((bool ok) {
+      if (mounted) setState(() => _allowed = ok);
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     if (_allowed == null) return const Scaffold(body: Loader());
-    if (_allowed == false) {
-      return Scaffold(
-        appBar: AppBar(),
-        body: const EmptyState(
-          icon: Icons.lock_outline,
-          title: 'Page not found',
-          text: 'This area is only available to administrators.',
-        ),
-      );
-    }
+    if (_allowed == false) return _AccessDenied(uid: _uid, onRetry: _recheck);
 
     final appName = context.app.config.appName;
     return DefaultTabController(
@@ -696,6 +697,108 @@ class _AuditTabState extends State<_AuditTab> {
           },
         );
       },
+    );
+  }
+}
+
+
+/// Shown instead of the console when /admins/{uid} does not exist. The headline
+/// stays deliberately generic, but the owner needs their own uid and the exact
+/// document to create, so the setup help is collapsed until it is tapped.
+class _AccessDenied extends StatefulWidget {
+  const _AccessDenied({required this.uid, required this.onRetry});
+
+  final String uid;
+  final VoidCallback onRetry;
+
+  @override
+  State<_AccessDenied> createState() => _AccessDeniedState();
+}
+
+class _AccessDeniedState extends State<_AccessDenied> {
+  bool _help = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final muted = TextStyle(fontSize: 12, height: 1.45, color: cs.onSurface.withValues(alpha: .7));
+    return Scaffold(
+      appBar: AppBar(),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
+        children: <Widget>[
+          EmptyState(
+            icon: Icons.lock_outline,
+            title: 'Page not found',
+            text: 'This area is only available to administrators.',
+            action: TextButton.icon(
+              onPressed: () => setState(() => _help = !_help),
+              icon: Icon(_help ? Icons.expand_less : Icons.expand_more, size: 18),
+              label: Text(_help ? 'Hide owner setup' : 'Owner setup'),
+            ),
+          ),
+          if (_help) ...<Widget>[
+            const SizedBox(height: 12),
+            Card(
+              elevation: 0,
+              color: cs.surfaceContainerHighest.withValues(alpha: .45),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    const Text('Your user id', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800)),
+                    const SizedBox(height: 4),
+                    Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: SelectableText(
+                            widget.uid.isEmpty ? '(not signed in)' : widget.uid,
+                            style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Copy user id',
+                          icon: const Icon(Icons.copy_rounded, size: 18),
+                          onPressed: widget.uid.isEmpty
+                              ? null
+                              : () async {
+                                  await Clipboard.setData(ClipboardData(text: widget.uid));
+                                  showToast('User id copied');
+                                },
+                        ),
+                      ],
+                    ),
+                    const Divider(height: 26),
+                    const Text('Make yourself an owner', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800)),
+                    const SizedBox(height: 6),
+                    Text(
+                      '1. Open the Firebase console \u2192 Firestore Database.\n'
+                      '2. Create a collection named "admins" (or add a document to the existing one).\n'
+                      '3. Use your user id from above as the document id.\n'
+                      '4. Add any field, for example  role = owner.\n'
+                      '5. Publish the rules in firestore.rules, then tap Re-check.',
+                      style: muted,
+                    ),
+                    const SizedBox(height: 14),
+                    FilledButton.tonalIcon(
+                      onPressed: widget.onRetry,
+                      icon: const Icon(Icons.refresh, size: 18),
+                      label: const Text('Re-check access'),
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      'The app can never create this document, and no other account can read it. '
+                      'Deleting it revokes access immediately.',
+                      style: TextStyle(fontSize: 11, height: 1.4, color: cs.onSurface.withValues(alpha: .5)),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }
