@@ -3,127 +3,189 @@ import 'dart:async';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
-String authMessage(Object e) {
-  if (e is FirebaseAuthException) {
-    switch (e.code) {
-      case 'invalid-credential':
-      case 'wrong-password':
-        return 'Wrong e-mail or password.';
-      case 'user-not-found':
-        return 'No account with that e-mail.';
-      case 'email-already-in-use':
-        return 'That e-mail is already registered.';
-      case 'weak-password':
-        return 'Password must be at least 6 characters.';
-      case 'invalid-email':
-        return 'That e-mail address looks invalid.';
-      case 'too-many-requests':
-        return 'Too many attempts. Please wait and retry.';
-      case 'network-request-failed':
-        return 'Network error. Check your connection.';
-      case 'requires-recent-login':
-        return 'Please re-enter your password.';
-      default:
-        return e.message ?? e.code;
-    }
-  }
-  return e.toString();
-}
+import '../core/format.dart';
+import '../core/toast.dart';
+import '../services/push_service.dart';
+import '../state/app_scope.dart';
+import '../widgets/ui.dart';
 
-enum _Mode { login, register, reset }
+enum AuthMode { login, register, reset }
 
 class AuthScreen extends StatefulWidget {
   const AuthScreen({super.key});
+
   @override
   State<AuthScreen> createState() => _AuthScreenState();
 }
 
 class _AuthScreenState extends State<AuthScreen> {
-  final _email = TextEditingController();
-  final _pw = TextEditingController();
-  final _pw2 = TextEditingController();
-  _Mode mode = _Mode.login;
-  bool busy = false;
-  String? error;
+  final TextEditingController _email = TextEditingController();
+  final TextEditingController _pw = TextEditingController();
+  final TextEditingController _pw2 = TextEditingController();
+  AuthMode _mode = AuthMode.login;
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _email.dispose();
+    _pw.dispose();
+    _pw2.dispose();
+    super.dispose();
+  }
 
   Future<void> _submit() async {
+    final scope = context.app;
+    final email = _email.text.trim();
     setState(() {
-      busy = true;
-      error = null;
+      _error = null;
+      _busy = true;
     });
-    final auth = FirebaseAuth.instance;
     try {
-      final email = _email.text.trim();
-      if (mode == _Mode.login) {
-        await auth.signInWithEmailAndPassword(email: email, password: _pw.text);
-      } else if (mode == _Mode.register) {
-        if (_pw.text != _pw2.text) throw 'Passwords do not match.';
-        final cred = await auth.createUserWithEmailAndPassword(email: email, password: _pw.text);
-        await cred.user?.sendEmailVerification();
-      } else {
-        await auth.sendPasswordResetEmail(email: email);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('If that account exists, a reset link is on its way.')));
-          setState(() => mode = _Mode.login);
+      if (_mode == AuthMode.login) {
+        await FirebaseAuth.instance.signInWithEmailAndPassword(email: email, password: _pw.text);
+      } else if (_mode == AuthMode.register) {
+        if (!scope.config.registrations) {
+          throw StateError('Registrations are currently closed.');
         }
+        if (_pw.text != _pw2.text) throw StateError('Passwords do not match.');
+        final cred = await FirebaseAuth.instance.createUserWithEmailAndPassword(
+          email: email,
+          password: _pw.text,
+        );
+        // Best effort: a failure here must not block the account.
+        final freshUser = cred.user;
+        if (freshUser != null) {
+          unawaited(freshUser.sendEmailVerification().catchError((Object _) {}));
+        }
+      } else {
+        await FirebaseAuth.instance.sendPasswordResetEmail(email: email);
+        if (!mounted) return;
+        showToast('If that account exists, a reset link is on its way.');
+        setState(() => _mode = AuthMode.login);
       }
     } catch (e) {
-      setState(() => error = authMessage(e));
+      if (!mounted) return;
+      setState(() => _error = friendlyError(e));
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) setState(() => _busy = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final scope = context.app;
     return Scaffold(
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
+            padding: const EdgeInsets.all(20),
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 420),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                Icon(Icons.chat_bubble_rounded, size: 64, color: cs.primary),
-                const SizedBox(height: 8),
-                Text('GBZ Chat', textAlign: TextAlign.center, style: Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w800)),
-                Text('Developed by Ghassan Bin Zia', textAlign: TextAlign.center, style: TextStyle(color: cs.onSurface.withValues(alpha: .6), fontSize: 12)),
-                const SizedBox(height: 24),
-                SegmentedButton<_Mode>(
-                  segments: const [
-                    ButtonSegment(value: _Mode.login, label: Text('Sign in')),
-                    ButtonSegment(value: _Mode.register, label: Text('Create account')),
-                  ],
-                  selected: {mode == _Mode.reset ? _Mode.login : mode},
-                  onSelectionChanged: (s) => setState(() {
-                    mode = s.first;
-                    error = null;
-                  }),
-                ),
-                const SizedBox(height: 16),
-                TextField(controller: _email, keyboardType: TextInputType.emailAddress, autofillHints: const [AutofillHints.email], decoration: const InputDecoration(labelText: 'E-mail')),
-                if (mode != _Mode.reset) ...[
-                  const SizedBox(height: 12),
-                  TextField(controller: _pw, obscureText: true, decoration: const InputDecoration(labelText: 'Password')),
+              constraints: const BoxConstraints(maxWidth: 440),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Icon(Icons.forum_rounded, size: 60, color: cs.primary),
+                  const SizedBox(height: 10),
+                  Text(
+                    scope.config.appName,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800, letterSpacing: -.5),
+                  ),
+                  Text(
+                    'Developed by Ghassan Bin Zia',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 12, color: cs.onSurface.withValues(alpha: .55)),
+                  ),
+                  const SizedBox(height: 22),
+                  Container(
+                    padding: const EdgeInsets.all(18),
+                    decoration: BoxDecoration(
+                      color: cs.surface,
+                      borderRadius: BorderRadius.circular(24),
+                      border: Border.all(color: cs.outlineVariant.withValues(alpha: .35)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        SegmentedButton<AuthMode>(
+                          segments: const <ButtonSegment<AuthMode>>[
+                            ButtonSegment<AuthMode>(value: AuthMode.login, label: Text('Sign in')),
+                            ButtonSegment<AuthMode>(value: AuthMode.register, label: Text('Create account')),
+                          ],
+                          selected: <AuthMode>{_mode == AuthMode.reset ? AuthMode.login : _mode},
+                          onSelectionChanged: (Set<AuthMode> s) => setState(() {
+                            _mode = s.first;
+                            _error = null;
+                          }),
+                        ),
+                        const SizedBox(height: 18),
+                        if (_mode == AuthMode.reset)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 12),
+                            child: Text(
+                              "Enter your e-mail and we'll send a password reset link.",
+                              style: TextStyle(fontSize: 13, color: cs.onSurface.withValues(alpha: .65)),
+                            ),
+                          ),
+                        GbzField(
+                          controller: _email,
+                          label: 'E-mail',
+                          keyboardType: TextInputType.emailAddress,
+                          autofocus: false,
+                        ),
+                        if (_mode != AuthMode.reset)
+                          GbzField(
+                            controller: _pw,
+                            label: 'Password',
+                            obscure: true,
+                          ),
+                        if (_mode == AuthMode.register)
+                          GbzField(
+                            controller: _pw2,
+                            label: 'Confirm password',
+                            obscure: true,
+                            helper: 'At least 6 characters.',
+                          ),
+                        if (_error != null)
+                          Container(
+                            margin: const EdgeInsets.only(bottom: 12),
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                            decoration: BoxDecoration(
+                              color: cs.errorContainer.withValues(alpha: .5),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Text(_error!, style: TextStyle(fontSize: 13, color: cs.onErrorContainer)),
+                          ),
+                        BusyButton(
+                          label: _mode == AuthMode.login
+                              ? 'Sign in'
+                              : _mode == AuthMode.register
+                                  ? 'Create account'
+                                  : 'Send reset link',
+                          busy: _busy,
+                          onPressed: _submit,
+                        ),
+                        TextButton(
+                          onPressed: () => setState(() {
+                            _mode = _mode == AuthMode.reset ? AuthMode.login : AuthMode.reset;
+                            _error = null;
+                          }),
+                          child: Text(_mode == AuthMode.reset ? 'Back to sign in' : 'Forgot password?'),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    'Your e-mail is only used for sign-in and is never shown to other users. '
+                    'Messages are not end-to-end encrypted yet.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 11.5, height: 1.4, color: cs.onSurface.withValues(alpha: .5)),
+                  ),
                 ],
-                if (mode == _Mode.register) ...[
-                  const SizedBox(height: 12),
-                  TextField(controller: _pw2, obscureText: true, decoration: const InputDecoration(labelText: 'Confirm password')),
-                ],
-                if (error != null) Padding(padding: const EdgeInsets.only(top: 12), child: Text(error!, style: TextStyle(color: cs.error))),
-                const SizedBox(height: 16),
-                FilledButton(
-                  onPressed: busy ? null : _submit,
-                  child: busy
-                      ? const SizedBox(height: 20, width: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                      : Text(mode == _Mode.login ? 'Sign in' : mode == _Mode.register ? 'Create account' : 'Send reset link'),
-                ),
-                TextButton(
-                  onPressed: () => setState(() => mode = mode == _Mode.reset ? _Mode.login : _Mode.reset),
-                  child: Text(mode == _Mode.reset ? 'Back to sign in' : 'Forgot password?'),
-                ),
-              ]),
+              ),
             ),
           ),
         ),
@@ -132,69 +194,110 @@ class _AuthScreenState extends State<AuthScreen> {
   }
 }
 
+/// Blocks the app until the sign-in e-mail is verified, because the security
+/// rules refuse most writes from unverified accounts. Polls so the screen updates
+/// by itself as soon as the link is opened.
 class VerifyEmailScreen extends StatefulWidget {
-  const VerifyEmailScreen({super.key});
+  const VerifyEmailScreen({super.key, required this.refreshUser});
+
+  final Future<void> Function() refreshUser;
+
   @override
   State<VerifyEmailScreen> createState() => _VerifyEmailScreenState();
 }
 
 class _VerifyEmailScreenState extends State<VerifyEmailScreen> {
-  Timer? _t;
-  int cooldown = 0;
+  Timer? _poll;
+  Timer? _cooldown;
+  int _seconds = 0;
 
   @override
   void initState() {
     super.initState();
-    _t = Timer.periodic(const Duration(seconds: 5), (_) => _check());
-  }
-
-  Future<void> _check() async {
-    final u = FirebaseAuth.instance.currentUser;
-    if (u == null) return;
-    await u.reload();
-    await FirebaseAuth.instance.currentUser?.getIdToken(true); // refresh email_verified claim used by the rules
+    _poll = Timer.periodic(const Duration(seconds: 5), (Timer _) => widget.refreshUser());
   }
 
   @override
   void dispose() {
-    _t?.cancel();
+    _poll?.cancel();
+    _cooldown?.cancel();
     super.dispose();
+  }
+
+  Future<void> _resend() async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return;
+    try {
+      await user.sendEmailVerification();
+      showToast('Verification e-mail sent.');
+      setState(() => _seconds = 60);
+      _cooldown?.cancel();
+      _cooldown = Timer.periodic(const Duration(seconds: 1), (Timer t) {
+        if (!mounted) {
+          t.cancel();
+          return;
+        }
+        if (_seconds <= 1) {
+          t.cancel();
+          setState(() => _seconds = 0);
+        } else {
+          setState(() => _seconds--);
+        }
+      });
+    } catch (e) {
+      failToast(e);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final user = FirebaseAuth.instance.currentUser;
+    final cs = Theme.of(context).colorScheme;
+    final email = FirebaseAuth.instance.currentUser?.email ?? '';
     return Scaffold(
-      body: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Icon(Icons.mark_email_read_rounded, size: 56, color: Theme.of(context).colorScheme.primary),
-            const SizedBox(height: 12),
-            Text('Verify your e-mail', style: Theme.of(context).textTheme.titleLarge),
-            const SizedBox(height: 8),
-            Text('We sent a link to ${user?.email}. Open it and return here - this screen updates automatically.', textAlign: TextAlign.center),
-            const SizedBox(height: 16),
-            FilledButton(onPressed: _check, child: const Text("I've verified")),
-            TextButton(
-              onPressed: cooldown > 0
-                  ? null
-                  : () async {
-                      await user?.sendEmailVerification();
-                      setState(() => cooldown = 60);
-                      Timer.periodic(const Duration(seconds: 1), (t) {
-                        if (!mounted || cooldown <= 1) {
-                          t.cancel();
-                          if (mounted) setState(() => cooldown = 0);
-                        } else {
-                          setState(() => cooldown--);
-                        }
-                      });
-                    },
-              child: Text(cooldown > 0 ? 'Resend in ${cooldown}s' : 'Resend e-mail'),
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(26),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Icon(Icons.mark_email_read_rounded, size: 58, color: cs.primary),
+                const SizedBox(height: 14),
+                const Text('Verify your e-mail', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+                const SizedBox(height: 8),
+                Text(
+                  'We sent a link to $email. Open it and come back - this screen updates automatically.',
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 18),
+                BusyButton(
+                  label: "I've verified",
+                  icon: Icons.refresh,
+                  expanded: false,
+                  onPressed: () async {
+                    await widget.refreshUser();
+                    if (!context.mounted) return;
+                    final u = FirebaseAuth.instance.currentUser;
+                    if (u != null && !u.emailVerified) {
+                      showToast('Not verified yet. Check your inbox and spam folder.', error: true);
+                    }
+                  },
+                ),
+                const SizedBox(height: 4),
+                TextButton(
+                  onPressed: _seconds > 0 ? null : _resend,
+                  child: Text(_seconds > 0 ? 'Resend in ${_seconds}s' : 'Resend e-mail'),
+                ),
+                TextButton(
+                  onPressed: () async {
+                    await PushService.unregister();
+                    await FirebaseAuth.instance.signOut();
+                  },
+                  child: const Text('Sign out'),
+                ),
+              ],
             ),
-            TextButton(onPressed: () => FirebaseAuth.instance.signOut(), child: const Text('Sign out')),
-          ]),
+          ),
         ),
       ),
     );
