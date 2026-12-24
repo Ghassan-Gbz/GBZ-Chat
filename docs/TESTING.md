@@ -38,10 +38,27 @@ npm install && npm run dev
 - [ ] Account deletion with wrong then right password; username becomes available again
 
 ## 2. Flutter / Android
-- [ ] GitHub Actions build is green; install the APK on a **real device**
+CI already covers compilation and the pure logic:
+- [x] `flutter analyze` reports no compile errors
+- [x] `flutter test` (model parsing, username rules, formatting, cooldowns) passes
+- [x] `flutter build apk --release` produces `dist/gbz-chat-<version>.apk`
+
+Still to be done by hand on a **real device** (install the artifact from the run):
+- [ ] Launch without a crash; sign-in persists after killing the app
+- [ ] Register → verification gate → choose username → land on Chats
+- [ ] New chat by @username; send, reply, react, edit within 15 min, delete for me / everyone
+- [ ] Ticks: single → double → blue once the other side opens the chat (web client as the peer)
+- [ ] Typing indicator and online / last seen appear and disappear correctly
+- [ ] Pin / mute / archive from the “⋮” menu; archived tab shows the count
+- [ ] In-chat search highlights matches; “Load older messages” pages back
+- [ ] Create a group, add members, post an announcement, approve a join request, promote an admin, leave
+- [ ] Post a status (all contacts and selected-only), watch it in the viewer, confirm the view count and delete
+- [ ] Block a user, then confirm the direct chat rejects new messages; report and see it in the owner console
+- [ ] Settings → tap the version line 7× → owner console opens; suspend a test account and confirm it is locked out
+- [ ] Cancel the suspension and confirm the account works again
+- [ ] Privacy: turn off last seen, kill and reopen the app, confirm nothing is stored
+- [ ] Delete a test account with a wrong then the right password; the username becomes available again
 - [ ] Android 13+: notification permission prompt appears; token document appears at `users/{uid}/private/fcm`
-- [ ] Sign-in persists after killing the app; back button navigates correctly
-- [ ] Repeat the chat checks above between the APK and the web client (cross-client interoperability)
 - [ ] Send a test push from the Firebase console (Messaging → “Send test message” with the token) and tap it: the conversation opens if `conversationId` data is set
 
 ## 3. Performance sanity
