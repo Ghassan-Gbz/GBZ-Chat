@@ -86,7 +86,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _convSub = ChatService.conversations(widget.uid).listen(
       (QuerySnapshot<Map<String, dynamic>> snap) {
         if (!mounted) return;
-        final list = snap.docs.map((DocumentSnapshot<Map<String, dynamic>> d) => Conv.fromMap(d.id, d.data())).toList(growable: false);
+        final list = snap.docs
+            .map((QueryDocumentSnapshot<Map<String, dynamic>> d) => Conv.fromMap(d.id, d.data()))
+            .toList(growable: false);
         setState(() {
           _convs = list;
           _loading = false;

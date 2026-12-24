@@ -189,6 +189,6 @@ class ChatService {
 
   static Future<void> react(String cid, String mid, String me, String? emoji) =>
       _db.doc('conversations/$cid/messages/$mid').update(<String, dynamic>{
-        'reactions.$me': emoji == null ? FieldValue.delete() : emoji,
+        'reactions.$me': emoji ?? FieldValue.delete(),
       });
 }
