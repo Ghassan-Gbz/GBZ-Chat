@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 
-import '../core/format.dart';
 import '../core/toast.dart';
 import '../models/models.dart';
 import '../services/chat_service.dart';

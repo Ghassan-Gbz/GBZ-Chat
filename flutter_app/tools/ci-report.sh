@@ -16,8 +16,14 @@ if [ ! -f "$LOG" ]; then
   exit 1
 fi
 
-# Compiler / analyzer errors, Gradle failures and Flutter exceptions.
-grep -nE ':[0-9]+:[0-9]+: (Error|Warning):|Error:|error:|FAILURE:|What went wrong|Exception:|Could not|not found|Undefined name' "$LOG" \
+# Real analyzer errors first (the analyzer prints "error • message • file:line • code"),
+# then compiler errors, Gradle failures and Flutter exceptions.
+grep -nE '^[[:space:]]*error[[:space:]]*•' "$LOG" \
+  | head -n "$MAX" \
+  | while IFS= read -r line; do
+      echo "::error::${line//$'\n'/ }"
+    done
+grep -nE ':[0-9]+:[0-9]+: (Error|Warning):|^Error:|error:|FAILURE:|What went wrong|Exception:|Undefined name' "$LOG" \
   | head -n "$MAX" \
   | while IFS= read -r line; do
       echo "::error::${line//$'\n'/ }"
