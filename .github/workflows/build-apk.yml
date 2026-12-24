@@ -58,17 +58,28 @@ jobs:
           java -version
 
       - name: Generate the Android project
-        run: bash tools/prepare_android.sh
+        run: |
+          set -o pipefail
+          bash tools/prepare_android.sh > /tmp/prepare.log 2>&1 \
+            || bash tools/ci-report.sh /tmp/prepare.log "prepare_android.sh" 12
+          cat /tmp/prepare.log
 
       - name: Install packages
         run: flutter pub get
 
-      - name: Static analysis (informational)
-        run: flutter analyze
-        continue-on-error: true
+      - name: Static analysis
+        run: |
+          set -o pipefail
+          flutter analyze --no-fatal-infos --no-fatal-warnings > /tmp/analyze.log 2>&1 \
+            || bash tools/ci-report.sh /tmp/analyze.log "flutter analyze"
+          tail -n 5 /tmp/analyze.log
 
       - name: Unit tests
-        run: flutter test
+        run: |
+          set -o pipefail
+          flutter test > /tmp/test.log 2>&1 \
+            || bash tools/ci-report.sh /tmp/test.log "flutter test"
+          tail -n 5 /tmp/test.log
 
       - name: Read version from pubspec
         id: meta
@@ -86,9 +97,12 @@ jobs:
 
       - name: Build release APK
         run: |
+          set -o pipefail
           flutter build apk --release \
             --build-name="${{ steps.meta.outputs.name }}" \
-            --build-number="${{ steps.meta.outputs.code }}"
+            --build-number="${{ steps.meta.outputs.code }}" > /tmp/build.log 2>&1 \
+            || bash tools/ci-report.sh /tmp/build.log "flutter build apk" 10
+          tail -n 5 /tmp/build.log
 
       - name: Collect, optionally re-sign, and checksum the APK
         env:

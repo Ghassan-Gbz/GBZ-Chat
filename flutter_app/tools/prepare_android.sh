@@ -31,10 +31,23 @@ if [ -f "$SCAFFOLD/google-services.json" ]; then
   cp "$SCAFFOLD/google-services.json" android/app/google-services.json
 fi
 
-APP_GRADLE="$(ls android/app/build.gradle.kts android/app/build.gradle 2>/dev/null | head -n1)"
-SETTINGS_GRADLE="$(ls android/settings.gradle.kts android/settings.gradle 2>/dev/null | head -n1)"
+APP_GRADLE=""
+if [ -f android/app/build.gradle.kts ]; then
+  APP_GRADLE=android/app/build.gradle.kts
+elif [ -f android/app/build.gradle ]; then
+  APP_GRADLE=android/app/build.gradle
+fi
+
+SETTINGS_GRADLE=""
+if [ -f android/settings.gradle.kts ]; then
+  SETTINGS_GRADLE=android/settings.gradle.kts
+elif [ -f android/settings.gradle ]; then
+  SETTINGS_GRADLE=android/settings.gradle
+fi
+
 if [ -z "$APP_GRADLE" ] || [ -z "$SETTINGS_GRADLE" ]; then
   echo "!! Could not find the generated Gradle files" >&2
+  ls -la android android/app >&2 || true
   exit 1
 fi
 echo "    app gradle:      $APP_GRADLE"
